@@ -170,9 +170,258 @@ INSERT INTO custom_field_options (field_key, option_label, excludes_from_calcula
 ON CONFLICT (field_key, option_label) DO NOTHING;
 
 
--- ==========================================
+-- =========================================================
+-- ALL NEW MODULES BUSINESS DATA SCHEMAS
+-- =========================================================
+
+-- Table: market_orders
+CREATE TABLE IF NOT EXISTS market_orders (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    store_id UUID NOT NULL REFERENCES stores(id) ON DELETE CASCADE,
+    market_order_id TEXT NOT NULL,
+    order_date DATE NOT NULL,
+    item_title TEXT,
+    buyer_name TEXT,
+    buyer_state TEXT,
+    gross_amount NUMERIC(12,2) NOT NULL DEFAULT 0,
+    platform_fee NUMERIC(12,2) NOT NULL DEFAULT 0,
+    ads_fee NUMERIC(12,2) NOT NULL DEFAULT 0,
+    shipping_fee_cost NUMERIC(12,2) NOT NULL DEFAULT 0,
+    total_expense NUMERIC(12,2) NOT NULL DEFAULT 0,
+    other_fee NUMERIC(12,2) GENERATED ALWAYS AS (total_expense - shipping_fee_cost - ads_fee - platform_fee) STORED,
+    refund_amount NUMERIC(12,2) NOT NULL DEFAULT 0,
+    net_earnings NUMERIC(12,2) NOT NULL DEFAULT 0,
+    item_note_raw TEXT,
+    shipped_date DATE,
+    order_status TEXT GENERATED ALWAYS AS (
+        CASE
+            WHEN refund_amount >= gross_amount THEN 'refunded_full'
+            WHEN refund_amount > 0 THEN 'refunded_partial'
+            WHEN shipped_date IS NOT NULL THEN 'shipped'
+            ELSE 'processing'
+        END
+    ) STORED,
+    dispute_status TEXT,
+    order_tracker TEXT,
+    va_team TEXT,
+    review_status TEXT,
+    dispute_reason TEXT,
+    comments TEXT,
+    order_notes TEXT,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE (store_id, market_order_id)
+);
+
+CREATE TRIGGER update_market_orders_updated_at
+BEFORE UPDATE ON market_orders
+FOR EACH ROW
+EXECUTE FUNCTION update_updated_at_column();
+
+-- Table: supplier_orders
+CREATE TABLE IF NOT EXISTS supplier_orders (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    store_id UUID NOT NULL REFERENCES stores(id) ON DELETE CASCADE,
+    source_vendor TEXT NOT NULL,
+    supplier_store_name TEXT,
+    supplier_order_id TEXT NOT NULL,
+    match_key TEXT,
+    supplier_order_date DATE NOT NULL,
+    supplier_order_status TEXT,
+    item_title TEXT,
+    order_qty INTEGER NOT NULL DEFAULT 1,
+    unit_price NUMERIC(12,2) NOT NULL DEFAULT 0,
+    shipping_cost NUMERIC(12,2) NOT NULL DEFAULT 0,
+    price_adjustment NUMERIC(12,2) NOT NULL DEFAULT 0,
+    discount_total NUMERIC(12,2) NOT NULL DEFAULT 0,
+    other_total NUMERIC(12,2) NOT NULL DEFAULT 0,
+    tax_total NUMERIC(12,2) NOT NULL DEFAULT 0,
+    supplier_order_total NUMERIC(12,2) NOT NULL DEFAULT 0,
+    payment_method TEXT,
+    tracking_number TEXT,
+    tracking_carrier TEXT,
+    buyer_name TEXT,
+    ship_state TEXT,
+    supplier_refund_status TEXT,
+    refunded_amount NUMERIC(12,2) NOT NULL DEFAULT 0,
+    date_refunded DATE,
+    supplier_notes TEXT,
+    total_cost NUMERIC(12,2) GENERATED ALWAYS AS (supplier_order_total - refunded_amount) STORED,
+    order_status TEXT GENERATED ALWAYS AS (
+        CASE
+            WHEN refunded_amount >= supplier_order_total THEN 'Refunded (Full)'
+            WHEN refunded_amount > 0 THEN 'Refunded (Partial)'
+            WHEN supplier_order_status IS NOT NULL AND supplier_order_status != '' THEN supplier_order_status
+            ELSE 'Order Paid'
+        END
+    ) STORED,
+    dispute_status TEXT,
+    order_tracker TEXT,
+    va_team TEXT,
+    review_status TEXT,
+    dispute_reason TEXT,
+    comments TEXT,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE (store_id, source_vendor, supplier_order_id)
+);
+
+CREATE TRIGGER update_supplier_orders_updated_at
+BEFORE UPDATE ON supplier_orders
+FOR EACH ROW
+EXECUTE FUNCTION update_updated_at_column();
+
+-- Table: order_matches
+CREATE TABLE IF NOT EXISTS order_matches (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    market_order_id UUID REFERENCES market_orders(id) ON DELETE CASCADE,
+    parsed_match_key TEXT,
+    supplier_order_id UUID REFERENCES supplier_orders(id) ON DELETE CASCADE,
+    supplier_match_key TEXT,
+    match_status TEXT NOT NULL CHECK (match_status IN ('matched', 'unmatched_market', 'unmatched_supplier', 'error_parse')),
+    source TEXT NOT NULL CHECK (source IN ('system', 'manual')),
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TRIGGER update_order_matches_updated_at
+BEFORE UPDATE ON order_matches
+FOR EACH ROW
+EXECUTE FUNCTION update_updated_at_column();
+
+-- Table: transactions
+CREATE TABLE IF NOT EXISTS transactions (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    store_id UUID NOT NULL REFERENCES stores(id) ON DELETE CASCADE,
+    transaction_date DATE NOT NULL,
+    transaction_type TEXT NOT NULL,
+    market_order_id TEXT,
+    net_amount NUMERIC(12,2),
+    gross_transaction_amount NUMERIC(12,2),
+    payout_batch_id TEXT,
+    payout_date DATE,
+    payout_status TEXT,
+    item_title TEXT,
+    description TEXT,
+    row_hash TEXT NOT NULL,
+    comments TEXT,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TRIGGER update_transactions_updated_at
+BEFORE UPDATE ON transactions
+FOR EACH ROW
+EXECUTE FUNCTION update_updated_at_column();
+
+-- Table: expenses
+CREATE TABLE IF NOT EXISTS expenses (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    store_id UUID NOT NULL REFERENCES stores(id) ON DELETE CASCADE,
+    invoice_id TEXT NOT NULL UNIQUE,
+    vendor_name TEXT NOT NULL,
+    invoice_url TEXT,
+    expense_date DATE NOT NULL,
+    amount NUMERIC(12,2) NOT NULL,
+    description TEXT NOT NULL,
+    linked_order_id UUID REFERENCES market_orders(id) ON DELETE SET NULL,
+    linked_supplier_order_id UUID REFERENCES supplier_orders(id) ON DELETE SET NULL,
+    va_team TEXT,
+    created_by_user_id UUID NOT NULL REFERENCES users(id),
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TRIGGER update_expenses_updated_at
+BEFORE UPDATE ON expenses
+FOR EACH ROW
+EXECUTE FUNCTION update_updated_at_column();
+
+-- Table: income
+CREATE TABLE IF NOT EXISTS income (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    store_id UUID NOT NULL REFERENCES stores(id) ON DELETE CASCADE,
+    reference_id TEXT NOT NULL UNIQUE,
+    source_name TEXT NOT NULL,
+    invoice_url TEXT,
+    income_date DATE NOT NULL,
+    amount NUMERIC(12,2) NOT NULL,
+    description TEXT NOT NULL,
+    linked_order_id UUID REFERENCES market_orders(id) ON DELETE SET NULL,
+    linked_supplier_order_id UUID REFERENCES supplier_orders(id) ON DELETE SET NULL,
+    va_team TEXT,
+    created_by_user_id UUID NOT NULL REFERENCES users(id),
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TRIGGER update_income_updated_at
+BEFORE UPDATE ON income
+FOR EACH ROW
+EXECUTE FUNCTION update_updated_at_column();
+
+-- Table: import_logs
+CREATE TABLE IF NOT EXISTS import_logs (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    store_id UUID NOT NULL REFERENCES stores(id) ON DELETE CASCADE,
+    import_type TEXT NOT NULL CHECK (import_type IN ('market_orders', 'supplier_orders', 'transactions')),
+    market_order_source TEXT CHECK (market_order_source IN ('earnings', 'orders_report')),
+    platform TEXT,
+    file_name TEXT NOT NULL,
+    file_hash TEXT NOT NULL,
+    total_rows INTEGER NOT NULL DEFAULT 0,
+    success_rows INTEGER NOT NULL DEFAULT 0,
+    failed_rows INTEGER NOT NULL DEFAULT 0,
+    skipped_rows INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL CHECK (status IN ('processing', 'completed', 'completed_with_errors', 'failed')),
+    uploaded_by_user_id UUID NOT NULL REFERENCES users(id),
+    started_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    completed_at TIMESTAMP WITH TIME ZONE,
+    UNIQUE (store_id, import_type, file_hash)
+);
+
+-- Table: import_log_rows
+CREATE TABLE IF NOT EXISTS import_log_rows (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    import_log_id UUID NOT NULL REFERENCES import_logs(id) ON DELETE CASCADE,
+    row_number INTEGER NOT NULL,
+    row_status TEXT NOT NULL CHECK (row_status IN ('success', 'failed', 'skipped_duplicate')),
+    raw_row_data JSONB NOT NULL,
+    error_reason TEXT,
+    created_record_id UUID,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TRIGGER update_import_log_rows_updated_at
+BEFORE UPDATE ON import_log_rows
+FOR EACH ROW
+EXECUTE FUNCTION update_updated_at_column();
+
+-- Table: raw_imports
+CREATE TABLE IF NOT EXISTS raw_imports (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    import_log_id UUID NOT NULL REFERENCES import_logs(id) ON DELETE CASCADE,
+    file_content TEXT NOT NULL,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Table: sync_audit_log
+CREATE TABLE IF NOT EXISTS sync_audit_log (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    import_log_id UUID NOT NULL REFERENCES import_logs(id) ON DELETE CASCADE,
+    record_table TEXT NOT NULL CHECK (record_table IN ('market_orders', 'supplier_orders', 'transactions')),
+    record_id UUID NOT NULL,
+    field_name TEXT NOT NULL,
+    old_value TEXT,
+    new_value TEXT NOT NULL,
+    changed_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+
+-- =========================================================
 -- ROW-LEVEL SECURITY (RLS) POLICIES
--- ==========================================
+-- =========================================================
 
 -- Enable RLS on business-data tables
 ALTER TABLE businesses ENABLE ROW LEVEL SECURITY;
@@ -180,6 +429,17 @@ ALTER TABLE stores ENABLE ROW LEVEL SECURITY;
 ALTER TABLE user_business_access ENABLE ROW LEVEL SECURITY;
 ALTER TABLE user_store_access ENABLE ROW LEVEL SECURITY;
 ALTER TABLE user_module_permissions ENABLE ROW LEVEL SECURITY;
+
+ALTER TABLE market_orders ENABLE ROW LEVEL SECURITY;
+ALTER TABLE supplier_orders ENABLE ROW LEVEL SECURITY;
+ALTER TABLE order_matches ENABLE ROW LEVEL SECURITY;
+ALTER TABLE transactions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE expenses ENABLE ROW LEVEL SECURITY;
+ALTER TABLE income ENABLE ROW LEVEL SECURITY;
+ALTER TABLE import_logs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE import_log_rows ENABLE ROW LEVEL SECURITY;
+ALTER TABLE raw_imports ENABLE ROW LEVEL SECURITY;
+ALTER TABLE sync_audit_log ENABLE ROW LEVEL SECURITY;
 
 -- Helper function to check if the current user is an admin
 CREATE OR REPLACE FUNCTION is_admin(user_id UUID)
@@ -258,4 +518,114 @@ USING (
     is_admin(NULLIF(current_setting('app.current_user_id', true), '')::UUID)
     OR
     user_id = NULLIF(current_setting('app.current_user_id', true), '')::UUID
+);
+
+-- Helper policy definition for store-scoped tables
+-- This ensures that any user can access rows only if they have store-level or business-level access to that store
+CREATE POLICY market_orders_policy ON market_orders FOR ALL USING (
+    is_admin(NULLIF(current_setting('app.current_user_id', true), '')::UUID)
+    OR
+    store_id IN (
+        SELECT store_id FROM user_store_access WHERE user_id = NULLIF(current_setting('app.current_user_id', true), '')::UUID
+        UNION
+        SELECT id FROM stores WHERE business_id IN (
+            SELECT business_id FROM user_business_access WHERE user_id = NULLIF(current_setting('app.current_user_id', true), '')::UUID
+        )
+    )
+);
+
+CREATE POLICY supplier_orders_policy ON supplier_orders FOR ALL USING (
+    is_admin(NULLIF(current_setting('app.current_user_id', true), '')::UUID)
+    OR
+    store_id IN (
+        SELECT store_id FROM user_store_access WHERE user_id = NULLIF(current_setting('app.current_user_id', true), '')::UUID
+        UNION
+        SELECT id FROM stores WHERE business_id IN (
+            SELECT business_id FROM user_business_access WHERE user_id = NULLIF(current_setting('app.current_user_id', true), '')::UUID
+        )
+    )
+);
+
+CREATE POLICY order_matches_policy ON order_matches FOR ALL USING (
+    is_admin(NULLIF(current_setting('app.current_user_id', true), '')::UUID)
+    OR
+    market_order_id IN (
+        SELECT id FROM market_orders
+    )
+    OR
+    supplier_order_id IN (
+        SELECT id FROM supplier_orders
+    )
+);
+
+CREATE POLICY transactions_policy ON transactions FOR ALL USING (
+    is_admin(NULLIF(current_setting('app.current_user_id', true), '')::UUID)
+    OR
+    store_id IN (
+        SELECT store_id FROM user_store_access WHERE user_id = NULLIF(current_setting('app.current_user_id', true), '')::UUID
+        UNION
+        SELECT id FROM stores WHERE business_id IN (
+            SELECT business_id FROM user_business_access WHERE user_id = NULLIF(current_setting('app.current_user_id', true), '')::UUID
+        )
+    )
+);
+
+CREATE POLICY expenses_policy ON expenses FOR ALL USING (
+    is_admin(NULLIF(current_setting('app.current_user_id', true), '')::UUID)
+    OR
+    store_id IN (
+        SELECT store_id FROM user_store_access WHERE user_id = NULLIF(current_setting('app.current_user_id', true), '')::UUID
+        UNION
+        SELECT id FROM stores WHERE business_id IN (
+            SELECT business_id FROM user_business_access WHERE user_id = NULLIF(current_setting('app.current_user_id', true), '')::UUID
+        )
+    )
+);
+
+CREATE POLICY income_policy ON income FOR ALL USING (
+    is_admin(NULLIF(current_setting('app.current_user_id', true), '')::UUID)
+    OR
+    store_id IN (
+        SELECT store_id FROM user_store_access WHERE user_id = NULLIF(current_setting('app.current_user_id', true), '')::UUID
+        UNION
+        SELECT id FROM stores WHERE business_id IN (
+            SELECT business_id FROM user_business_access WHERE user_id = NULLIF(current_setting('app.current_user_id', true), '')::UUID
+        )
+    )
+);
+
+CREATE POLICY import_logs_policy ON import_logs FOR ALL USING (
+    is_admin(NULLIF(current_setting('app.current_user_id', true), '')::UUID)
+    OR
+    store_id IN (
+        SELECT store_id FROM user_store_access WHERE user_id = NULLIF(current_setting('app.current_user_id', true), '')::UUID
+        UNION
+        SELECT id FROM stores WHERE business_id IN (
+            SELECT business_id FROM user_business_access WHERE user_id = NULLIF(current_setting('app.current_user_id', true), '')::UUID
+        )
+    )
+);
+
+CREATE POLICY import_log_rows_policy ON import_log_rows FOR ALL USING (
+    is_admin(NULLIF(current_setting('app.current_user_id', true), '')::UUID)
+    OR
+    import_log_id IN (
+        SELECT id FROM import_logs
+    )
+);
+
+CREATE POLICY raw_imports_policy ON raw_imports FOR ALL USING (
+    is_admin(NULLIF(current_setting('app.current_user_id', true), '')::UUID)
+    OR
+    import_log_id IN (
+        SELECT id FROM import_logs
+    )
+);
+
+CREATE POLICY sync_audit_log_policy ON sync_audit_log FOR ALL USING (
+    is_admin(NULLIF(current_setting('app.current_user_id', true), '')::UUID)
+    OR
+    import_log_id IN (
+        SELECT id FROM import_logs
+    )
 );

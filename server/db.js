@@ -10,7 +10,6 @@ const isProduction = process.env.NODE_ENV === 'production' || process.env.DATABA
 let pool = null;
 let sqliteDb = null;
 
-// Determine if we are using Postgres or SQLite
 const usePostgres = !!process.env.DATABASE_URL;
 
 if (usePostgres) {
@@ -68,7 +67,6 @@ export async function queryWithUser(userId, text, params = []) {
     try {
       await client.query('BEGIN');
       if (userId) {
-        // Set setting scoped to the transaction
         await client.query("SELECT set_config('app.current_user_id', $1, true)", [userId.toString()]);
       }
       const res = await client.query(text, params);
@@ -81,7 +79,6 @@ export async function queryWithUser(userId, text, params = []) {
       client.release();
     }
   } else {
-    // Fallback to SQLite for local development
     return query(text, params);
   }
 }
@@ -164,6 +161,205 @@ export async function initDatabase() {
         created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
         updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
         UNIQUE (field_key, option_label)
+      );
+
+      CREATE TABLE IF NOT EXISTS market_orders (
+        id TEXT PRIMARY KEY,
+        store_id TEXT NOT NULL REFERENCES stores(id) ON DELETE CASCADE,
+        market_order_id TEXT NOT NULL,
+        order_date DATE NOT NULL,
+        item_title TEXT,
+        buyer_name TEXT,
+        buyer_state TEXT,
+        gross_amount NUMERIC(12,2) NOT NULL DEFAULT 0,
+        platform_fee NUMERIC(12,2) NOT NULL DEFAULT 0,
+        ads_fee NUMERIC(12,2) NOT NULL DEFAULT 0,
+        shipping_fee_cost NUMERIC(12,2) NOT NULL DEFAULT 0,
+        total_expense NUMERIC(12,2) NOT NULL DEFAULT 0,
+        other_fee NUMERIC(12,2) GENERATED ALWAYS AS (total_expense - shipping_fee_cost - ads_fee - platform_fee) STORED,
+        refund_amount NUMERIC(12,2) NOT NULL DEFAULT 0,
+        net_earnings NUMERIC(12,2) NOT NULL DEFAULT 0,
+        item_note_raw TEXT,
+        shipped_date DATE,
+        order_status TEXT GENERATED ALWAYS AS (
+          CASE
+            WHEN refund_amount >= gross_amount THEN 'refunded_full'
+            WHEN refund_amount > 0 THEN 'refunded_partial'
+            WHEN shipped_date IS NOT NULL THEN 'shipped'
+            ELSE 'processing'
+          END
+        ) STORED,
+        dispute_status TEXT,
+        order_tracker TEXT,
+        va_team TEXT,
+        review_status TEXT,
+        dispute_reason TEXT,
+        comments TEXT,
+        order_notes TEXT,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE (store_id, market_order_id)
+      );
+
+      CREATE TABLE IF NOT EXISTS supplier_orders (
+        id TEXT PRIMARY KEY,
+        store_id TEXT NOT NULL REFERENCES stores(id) ON DELETE CASCADE,
+        source_vendor TEXT NOT NULL,
+        supplier_store_name TEXT,
+        supplier_order_id TEXT NOT NULL,
+        match_key TEXT,
+        supplier_order_date DATE NOT NULL,
+        supplier_order_status TEXT,
+        item_title TEXT,
+        order_qty INTEGER NOT NULL DEFAULT 1,
+        unit_price NUMERIC(12,2) NOT NULL DEFAULT 0,
+        shipping_cost NUMERIC(12,2) NOT NULL DEFAULT 0,
+        price_adjustment NUMERIC(12,2) NOT NULL DEFAULT 0,
+        discount_total NUMERIC(12,2) NOT NULL DEFAULT 0,
+        other_total NUMERIC(12,2) NOT NULL DEFAULT 0,
+        tax_total NUMERIC(12,2) NOT NULL DEFAULT 0,
+        supplier_order_total NUMERIC(12,2) NOT NULL DEFAULT 0,
+        payment_method TEXT,
+        tracking_number TEXT,
+        tracking_carrier TEXT,
+        buyer_name TEXT,
+        ship_state TEXT,
+        supplier_refund_status TEXT,
+        refunded_amount NUMERIC(12,2) NOT NULL DEFAULT 0,
+        date_refunded DATE,
+        supplier_notes TEXT,
+        total_cost NUMERIC(12,2) GENERATED ALWAYS AS (supplier_order_total - refunded_amount) STORED,
+        order_status TEXT GENERATED ALWAYS AS (
+          CASE
+            WHEN refunded_amount >= supplier_order_total THEN 'Refunded (Full)'
+            WHEN refunded_amount > 0 THEN 'Refunded (Partial)'
+            WHEN supplier_order_status IS NOT NULL AND supplier_order_status != '' THEN supplier_order_status
+            ELSE 'Order Paid'
+          END
+        ) STORED,
+        dispute_status TEXT,
+        order_tracker TEXT,
+        va_team TEXT,
+        review_status TEXT,
+        dispute_reason TEXT,
+        comments TEXT,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE (store_id, source_vendor, supplier_order_id)
+      );
+
+      CREATE TABLE IF NOT EXISTS order_matches (
+        id TEXT PRIMARY KEY,
+        market_order_id TEXT,
+        parsed_match_key TEXT,
+        supplier_order_id TEXT,
+        supplier_match_key TEXT,
+        match_status TEXT NOT NULL CHECK (match_status IN ('matched', 'unmatched_market', 'unmatched_supplier', 'error_parse')),
+        source TEXT NOT NULL CHECK (source IN ('system', 'manual')),
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+      );
+
+      CREATE TABLE IF NOT EXISTS transactions (
+        id TEXT PRIMARY KEY,
+        store_id TEXT NOT NULL REFERENCES stores(id) ON DELETE CASCADE,
+        transaction_date DATE NOT NULL,
+        transaction_type TEXT NOT NULL,
+        market_order_id TEXT,
+        net_amount NUMERIC(12,2),
+        gross_transaction_amount NUMERIC(12,2),
+        payout_batch_id TEXT,
+        payout_date DATE,
+        payout_status TEXT,
+        item_title TEXT,
+        description TEXT,
+        row_hash TEXT NOT NULL,
+        comments TEXT,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+      );
+
+      CREATE TABLE IF NOT EXISTS expenses (
+        id TEXT PRIMARY KEY,
+        store_id TEXT NOT NULL REFERENCES stores(id) ON DELETE CASCADE,
+        invoice_id TEXT NOT NULL UNIQUE,
+        vendor_name TEXT NOT NULL,
+        invoice_url TEXT,
+        expense_date DATE NOT NULL,
+        amount NUMERIC(12,2) NOT NULL,
+        description TEXT NOT NULL,
+        linked_order_id TEXT,
+        linked_supplier_order_id TEXT,
+        va_team TEXT,
+        created_by_user_id TEXT NOT NULL,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+      );
+
+      CREATE TABLE IF NOT EXISTS income (
+        id TEXT PRIMARY KEY,
+        store_id TEXT NOT NULL REFERENCES stores(id) ON DELETE CASCADE,
+        reference_id TEXT NOT NULL UNIQUE,
+        source_name TEXT NOT NULL,
+        invoice_url TEXT,
+        income_date DATE NOT NULL,
+        amount NUMERIC(12,2) NOT NULL,
+        description TEXT NOT NULL,
+        linked_order_id TEXT,
+        linked_supplier_order_id TEXT,
+        va_team TEXT,
+        created_by_user_id TEXT NOT NULL,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+      );
+
+      CREATE TABLE IF NOT EXISTS import_logs (
+        id TEXT PRIMARY KEY,
+        store_id TEXT NOT NULL REFERENCES stores(id) ON DELETE CASCADE,
+        import_type TEXT NOT NULL CHECK (import_type IN ('market_orders', 'supplier_orders', 'transactions')),
+        market_order_source TEXT CHECK (market_order_source IN ('earnings', 'orders_report')),
+        platform TEXT,
+        file_name TEXT NOT NULL,
+        file_hash TEXT NOT NULL,
+        total_rows INTEGER NOT NULL DEFAULT 0,
+        success_rows INTEGER NOT NULL DEFAULT 0,
+        failed_rows INTEGER NOT NULL DEFAULT 0,
+        skipped_rows INTEGER NOT NULL DEFAULT 0,
+        status TEXT NOT NULL CHECK (status IN ('processing', 'completed', 'completed_with_errors', 'failed')),
+        uploaded_by_user_id TEXT NOT NULL,
+        started_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        completed_at DATETIME,
+        UNIQUE (store_id, import_type, file_hash)
+      );
+
+      CREATE TABLE IF NOT EXISTS import_log_rows (
+        id TEXT PRIMARY KEY,
+        import_log_id TEXT NOT NULL REFERENCES import_logs(id) ON DELETE CASCADE,
+        row_number INTEGER NOT NULL,
+        row_status TEXT NOT NULL CHECK (row_status IN ('success', 'failed', 'skipped_duplicate')),
+        raw_row_data TEXT NOT NULL, -- Stored as TEXT representation of JSON in SQLite
+        error_reason TEXT,
+        created_record_id TEXT,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+      );
+
+      CREATE TABLE IF NOT EXISTS raw_imports (
+        id TEXT PRIMARY KEY,
+        import_log_id TEXT NOT NULL REFERENCES import_logs(id) ON DELETE CASCADE,
+        file_content TEXT NOT NULL,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+      );
+
+      CREATE TABLE IF NOT EXISTS sync_audit_log (
+        id TEXT PRIMARY KEY,
+        import_log_id TEXT NOT NULL REFERENCES import_logs(id) ON DELETE CASCADE,
+        record_table TEXT NOT NULL CHECK (record_table IN ('market_orders', 'supplier_orders', 'transactions')),
+        record_id TEXT NOT NULL,
+        field_name TEXT NOT NULL,
+        old_value TEXT,
+        new_value TEXT NOT NULL,
+        changed_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
       );
     `;
 
